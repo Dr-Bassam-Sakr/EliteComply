@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans-en: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans-ar: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', sans-serif;
+    --font-mono-data: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html[lang="en"] body {
+    font-family: var(--font-sans-en);
+  }
+
+  html[lang="ar"] body {
+    font-family: var(--font-sans-ar);
+  }
+
+  .font-mono-data {
+    font-family: var(--font-mono-data);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Smooth, unobtrusive scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
