@@ -82,12 +82,12 @@ type DocCellStatus = 'complete' | 'blank' | 'not_applicable';
 
 const REPORT_TYPES: HospitalReportType[] = ['bed_occupancy', 'discharge', 'drg'];
 
-function formatMoney(v: number | null, naLabel = 'Unverified / N/A'): string {
+function formatMoney(v: number | null, naLabel = 'Not recorded'): string {
   if (v === null || !Number.isFinite(v)) return naLabel;
   return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-function formatNum(v: number | null, dec = 1, naLabel = 'Unverified / N/A'): string {
+function formatNum(v: number | null, dec = 1, naLabel = 'Not recorded'): string {
   if (v === null || !Number.isFinite(v)) return naLabel;
   return v.toFixed(dec);
 }
@@ -1008,8 +1008,8 @@ export function DataImportValidation() {
         }}
       />
 
-      {/* 45-Day Cloud Archive Status Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      {/* 45-Day Cloud History Status Bar */}
+      <div className="surface-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-start sm:items-center gap-2.5 min-w-0">
           {cloudUser ? (
             <Cloud className="w-4 h-4 text-[#0D7377] shrink-0 mt-0.5 sm:mt-0" />
@@ -1017,11 +1017,11 @@ export function DataImportValidation() {
             <CloudOff className="w-4 h-4 text-slate-400 shrink-0 mt-0.5 sm:mt-0" />
           )}
           <div className="min-w-0">
-            <div className="font-semibold text-[#0B1F3A]">
+            <div className="font-semibold text-slate-900">
               {cloudUser
                 ? lang === 'ar'
-                  ? `السجل السحابي متصل (${cloudSavedCount} / ${RETENTION_WINDOW_DAYS} يوم)`
-                  : `Cloud History Connected (${cloudSavedCount} / ${RETENTION_WINDOW_DAYS} days saved)`
+                  ? `متصل بـ Supabase (${cloudSavedCount} / ${RETENTION_WINDOW_DAYS} يوم)`
+                  : `Synced with Supabase (${cloudSavedCount} / ${RETENTION_WINDOW_DAYS} days saved)`
                 : lang === 'ar'
                 ? 'سجّل الدخول بحساب Google لحفظ ومقارنة الأيام حتى 45 يوماً'
                 : 'Sign in with Google to save and compare up to 45 days'}
@@ -1040,11 +1040,11 @@ export function DataImportValidation() {
                 type="button"
                 onClick={() => void syncLocalUploadsToCloud()}
                 disabled={cloudSyncStatus === 'syncing'}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-[#0D7377] hover:bg-[#0A5C60] rounded-md whitespace-nowrap disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-[#0D7377] hover:bg-[#0A5C60] active:scale-[0.98] rounded-lg whitespace-nowrap disabled:opacity-60 transition-all"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>
-                  {lang === 'ar' ? 'حفظ الأيام المحلية في السحابة' : 'Sync Local Days'}
+                  {lang === 'ar' ? 'مزامنة الملفات المحلية' : 'Sync local uploads'}
                 </span>
               </button>
             ) : (

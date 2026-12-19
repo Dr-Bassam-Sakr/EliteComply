@@ -1508,7 +1508,7 @@ export function PhysicianIntelligence() {
         message={
           isAr
             ? 'ارفع ملف إشغال الأسرّة اليومي لتفعيل تحليل الأخصائيين الموثِّقين المسؤولين.'
-            : 'Upload a Daily Bed Occupancy Excel sheet to activate Responsible Documenting Specialist intelligence.'
+            : 'Upload a daily bed occupancy sheet to review specialist documentation performance.'
         }
         action={
           <button

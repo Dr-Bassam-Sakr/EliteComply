@@ -109,16 +109,16 @@ export function SettingsModule() {
       <PageHeader title={t.settings.title} subtitle={t.settings.subtitle} />
 
       {/* Tab Bar */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap gap-1 border-b border-slate-200/80">
         {tabs.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setTab(item.id)}
-            className={`px-3.5 py-1.5 text-xs rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-2.5 text-xs border-b-2 -mb-px transition-colors whitespace-nowrap ${
               tab === item.id
-                ? 'bg-[#0B1F3A] text-white font-medium'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'border-[#0D7377] text-slate-900 font-semibold'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300 font-medium'
             }`}
           >
             {item.label}

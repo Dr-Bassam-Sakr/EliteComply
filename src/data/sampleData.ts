@@ -156,7 +156,7 @@ export const INITIAL_REQUIREMENTS: AuditRequirement[] = [
     category: 'admission',
     nameEn: 'Initial Assessment',
     nameAr: 'التقييم الطبي الأولي',
-    descriptionEn: 'Comprehensive history, physical examination, and initial care plan within 24 hours of admission.',
+    descriptionEn: 'Full history, physical exam, and initial care plan documented within 24 hours of admission.',
     descriptionAr: 'التاريخ المرضي الشامل والفحص السريري وخطة الرعاية الأولية خلال 24 ساعة من التنويم.',
     applicability: 'all',
     slaHours: 24,
@@ -881,12 +881,12 @@ export const INITIAL_GROWTH_MODULES: GrowthModule[] = [
     phase: 'active',
     domainEn: 'Core Governance',
     domainAr: 'الحوكمة الأساسية',
-    dependenciesEn: 'Operational in v1.0 (Local prototype storage)',
+    dependenciesEn: 'Active (Supabase + local storage)',
     dependenciesAr: 'تشغيلي في الإصدار 1.0 (تخزين محلي)',
   },
   {
     id: 'mod-core-intel',
-    nameEn: 'Department & Physician Intelligence',
+    nameEn: 'Department & Physician Review',
     nameAr: 'ذكاء الأقسام والأطباء',
     summaryEn: 'Sample-size aware physician profiles, department root-cause analytics, and configurable composite documentation index.',
     summaryAr: 'ملفات أطباء مرتبطة بحجم العينة، وتحليل الأسباب الجذرية للأقسام، ومؤشر توثيقي قابل للتخصيص.',
@@ -1039,7 +1039,7 @@ export const INITIAL_GROWTH_MODULES: GrowthModule[] = [
     phase: 'future_planned',
     domainEn: 'Enterprise Governance',
     domainAr: 'الحوكمة المؤسسية',
-    dependenciesEn: 'Firebase/Cloud database, SSO/RBAC, and multi-tenant architecture',
+    dependenciesEn: 'Supabase Postgres, Google OAuth/RBAC, and multi-hospital workspaces',
     dependenciesAr: 'قاعدة بيانات سحابية، تسجيل دخول موحد، وبنية متعددة المنشآت',
   },
 ];
@@ -1048,8 +1048,8 @@ export function createInitialAppState(): AppState {
   return {
     version: '1.0',
     hospital: {
-      nameEn: 'Al-Noor Medical City (Fictional Prototype)',
-      nameAr: 'مدينة النور الطبية (نموذج تجريبي افتراضي)',
+      nameEn: 'Elite Hospital',
+      nameAr: 'مستشفى إيليت',
       code: 'ANMC-01',
       cityEn: 'Riyadh',
       cityAr: 'الرياض',

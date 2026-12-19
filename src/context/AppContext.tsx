@@ -7,13 +7,8 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   ensureUserWorkspace,
   fetchCloudImportBatches,
@@ -76,6 +71,36 @@ import {
 
 export type CloudSyncStatus = 'signed_out' | 'loading' | 'syncing' | 'synced' | 'error';
 
+export interface CloudUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
+function toCloudUser(user: SupabaseUser | null): CloudUser | null {
+  if (!user) return null;
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  const fullName =
+    typeof meta.full_name === 'string'
+      ? meta.full_name
+      : typeof meta.name === 'string'
+      ? meta.name
+      : null;
+  const avatarUrl =
+    typeof meta.avatar_url === 'string'
+      ? meta.avatar_url
+      : typeof meta.picture === 'string'
+      ? meta.picture
+      : null;
+  return {
+    uid: user.id,
+    email: user.email ?? null,
+    displayName: fullName,
+    avatarUrl,
+  };
+}
+
 interface AppContextValue {
   state: AppState;
   rawState: AppState;
@@ -100,9 +125,9 @@ interface AppContextValue {
   multiDayTrend: MultiDayTrendPoint[];
   retentionCutoffDate: string;
 
-  // Firebase Auth & 45-Day Cloud Archive state
+  // Supabase Auth & 45-Day Cloud History state
   authReady: boolean;
-  cloudUser: User | null;
+  cloudUser: CloudUser | null;
   cloudSyncStatus: CloudSyncStatus;
   cloudError: string | null;
   cloudSavedCount: number;
@@ -246,9 +271,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [datePreset, setDatePreset] = useState<DateSelectionPreset>('latest');
   const [diffCompareMode, setDiffCompareMode] = useState<'prev_day' | 'range_start'>('prev_day');
 
-  // Firebase Auth & Cloud Archive state
+  // Supabase Auth & Cloud History state
   const [authReady, setAuthReady] = useState(false);
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('signed_out');
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudSummaries, setCloudSummaries] = useState<DailyCloudSnapshotSummary[]>([]);
@@ -390,7 +415,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const incomingRecords: BedOccupancyRecord[] = [];
         const loadedTargets: string[] = [];
 
-        // Fetch in chunks of 8 to keep Firestore responsive while supporting full 45-day period retrieval
+        // Fetch in batches of 8 to keep Supabase queries responsive across full 45-day retrievals
         const chunkSize = 8;
         for (let i = 0; i < targets.length; i += chunkSize) {
           const slice = targets.slice(i, i + chunkSize);
@@ -459,9 +484,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void ensureCloudDatesLoaded(cloudUser.uid, toEnsure);
   }, [cloudUser, effectiveSelectedDates, availableReportingDates, ensureCloudDatesLoaded]);
 
-  // Load cloud archive on auth state change
+  // Load cloud history on auth state change
   const hydrateCloudArchiveForUser = useCallback(
-    async (user: User) => {
+    async (user: CloudUser) => {
       setCloudSyncStatus('loading');
       setCloudError(null);
       try {
@@ -554,9 +579,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         setCloudSyncStatus('synced');
       } catch (err) {
-        console.error('Cloud archive hydration failed:', err);
+        console.error('Cloud history sync failed:', err);
         setCloudSyncStatus('error');
-        setCloudError(err instanceof Error ? err.message : 'Unable to sync with Firestore');
+        setCloudError(err instanceof Error ? err.message : 'Unable to sync with Supabase');
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -564,43 +589,88 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCloudUser(user);
+    if (!supabase) {
+      setCloudUser(null);
       setAuthReady(true);
-      if (user) {
-        void hydrateCloudArchiveForUser(user);
+      setCloudSyncStatus('signed_out');
+      return;
+    }
+
+    let active = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const mapped = toCloudUser(data.session?.user ?? null);
+      setCloudUser(mapped);
+      setAuthReady(true);
+      if (mapped) {
+        void hydrateCloudArchiveForUser(mapped);
       } else {
         setCloudSyncStatus('signed_out');
         setCloudSummaries([]);
         loadedCloudDatesRef.current.clear();
       }
     });
-    return unsubscribe;
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      const mapped = toCloudUser(session?.user ?? null);
+      setCloudUser(mapped);
+      setAuthReady(true);
+      if (mapped) {
+        void hydrateCloudArchiveForUser(mapped);
+      } else {
+        setCloudSyncStatus('signed_out');
+        setCloudSummaries([]);
+        loadedCloudDatesRef.current.clear();
+      }
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
   }, [hydrateCloudArchiveForUser]);
 
   const signInWithGoogle = useCallback(async () => {
+    if (!supabase || !isSupabaseConfigured) {
+      const msg =
+        lang === 'ar'
+          ? 'يرجى إضافة بيانات Supabase في ملف .env لتفعيل تسجيل الدخول بحساب Google.'
+          : 'Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env to enable Google sign-in.';
+      setCloudError(msg);
+      showToast(msg);
+      return;
+    }
+
     try {
       setCloudError(null);
-      await signInWithPopup(auth, googleProvider);
-      showToast(
-        lang === 'ar'
-          ? 'تم تسجيل الدخول بحساب Google ومزامنة أرشيف 45 يوماً'
-          : 'Signed in with Google · 45-day cloud archive active'
-      );
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.origin,
+          queryParams: {
+            prompt: 'select_account',
+          },
+        },
+      });
+      if (error) throw error;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled or failed';
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed';
       setCloudError(msg);
       showToast(msg);
     }
   }, [lang, showToast]);
 
   const signOutCloud = useCallback(async () => {
+    if (!supabase) return;
     try {
-      await signOut(auth);
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
       setCloudSummaries([]);
       loadedCloudDatesRef.current.clear();
       setCloudSyncStatus('signed_out');
-      showToast(lang === 'ar' ? 'تم تسجيل الخروج من الحساب السحابي' : 'Signed out of cloud archive');
+      showToast(lang === 'ar' ? 'تم تسجيل الخروج.' : 'Signed out.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-out failed';
       setCloudError(msg);
@@ -1152,7 +1222,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setDataSourceModeState('uploaded');
       storageRepository.saveDataSourceMode('uploaded');
 
-      // Persist real Bed Occupancy uploads to Firebase Firestore & auto-prune > 45 days
+      // Persist real Bed Occupancy uploads to Supabase Postgres & auto-prune > 45 days
       const cloudBedPayloads = payloads.filter(
         (p) => p.batch.reportType === 'bed_occupancy' && p.bedOccupancyRecords.length > 0
       );

@@ -127,7 +127,7 @@ export function MultiDayTrendPanel({
                   : `You have ${totalAvailableDays} saved days in your 45-day archive. Pick 2+ dates from the header calendar or choose a quick window below to plot multi-day trajectories.`
                 : lang === 'ar'
                 ? 'ارفع ملف إشغال أسرّة ليوم إضافي لتفعيل الرسوم البيانية متعددة الأيام وحركة الدخول والخروج.'
-                : 'Upload at least 2 dated Bed Occupancy sheets to unlock multi-day compliance trajectories, key paper trends, and admissions vs. discharges tracking.'}
+                : 'Upload at least 2 dated bed occupancy sheets to view multi-day compliance trends, paper-by-paper changes, and admissions vs. discharges.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">

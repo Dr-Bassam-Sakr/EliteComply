@@ -1,19 +1,4 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { requireSupabase } from '../lib/supabase';
 import {
   BedOccupancyRecord,
   HospitalImportBatch,
@@ -28,8 +13,6 @@ import {
   isDateWithinRetention,
   RETENTION_WINDOW_DAYS,
 } from '../utils/multiDayTrendEngine';
-
-const CHUNK_SIZE = 30; // Strictly <= 40 rule cap and well under Firestore 1 MiB limit
 
 function sanitizeId(raw: string, fallback = 'id'): string {
   const cleaned = (raw || '')
@@ -47,6 +30,11 @@ function clampStr(val: string | null | undefined, maxLen: number): string {
 function clampNum(val: number | null | undefined, min: number, max: number): number {
   if (val === null || val === undefined || !Number.isFinite(val)) return min;
   return Math.min(max, Math.max(min, val));
+}
+
+function sanitizeIsoDate(val: string | null | undefined): string | null {
+  const trimmed = (val || '').trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
 }
 
 function sanitizePaperMetrics(m: DailyPaperMetricMap): DailyPaperMetricMap {
@@ -68,8 +56,7 @@ function sanitizePaperMetrics(m: DailyPaperMetricMap): DailyPaperMetricMap {
 }
 
 /**
- * Strips undefined values and bounds clinical note lengths so every chunk of <= 30 records
- * stays compact (< 300 KB) and strictly serializable as native Firestore Maps.
+ * Normalizes and bounds clinical note lengths before saving JSONB payloads to Supabase.
  */
 function sanitizeBedRecordForCloud(rec: BedOccupancyRecord): Record<string, unknown> {
   const df = rec.documentationFields;
@@ -80,7 +67,9 @@ function sanitizeBedRecordForCloud(rec: BedOccupancyRecord): Record<string, unkn
     censusDate: clampStr(rec.censusDate, 20),
     patientAdmissionGuid: rec.patientAdmissionGuid ? clampStr(rec.patientAdmissionGuid, 120) : null,
     admissionDateRaw: clampStr(rec.admissionDateRaw, 40),
-    admissionDateNormalized: rec.admissionDateNormalized ? clampStr(rec.admissionDateNormalized, 20) : null,
+    admissionDateNormalized: rec.admissionDateNormalized
+      ? clampStr(rec.admissionDateNormalized, 20)
+      : null,
     bedNumber: clampStr(rec.bedNumber, 60),
     patientName: clampStr(rec.patientName, 160),
     age: rec.age !== null && Number.isFinite(rec.age) ? rec.age : null,
@@ -93,13 +82,16 @@ function sanitizeBedRecordForCloud(rec: BedOccupancyRecord): Record<string, unkn
     icd10: clampStr(rec.icd10, 60),
     drgDiagnosis: clampStr(rec.drgDiagnosis, 240),
     sourceLos: rec.sourceLos !== null && Number.isFinite(rec.sourceLos) ? rec.sourceLos : null,
-    calculatedLos: rec.calculatedLos !== null && Number.isFinite(rec.calculatedLos) ? rec.calculatedLos : null,
+    calculatedLos:
+      rec.calculatedLos !== null && Number.isFinite(rec.calculatedLos) ? rec.calculatedLos : null,
     drg: clampStr(rec.drg, 80),
     eliteAlos: rec.eliteAlos !== null && Number.isFinite(rec.eliteAlos) ? rec.eliteAlos : null,
-    eliteWeight: rec.eliteWeight !== null && Number.isFinite(rec.eliteWeight) ? rec.eliteWeight : null,
+    eliteWeight:
+      rec.eliteWeight !== null && Number.isFinite(rec.eliteWeight) ? rec.eliteWeight : null,
     treatingPhysicianName: clampStr(rec.treatingPhysicianName, 160),
     specialty: clampStr(rec.specialty, 120),
-    invoiceTotal: rec.invoiceTotal !== null && Number.isFinite(rec.invoiceTotal) ? rec.invoiceTotal : null,
+    invoiceTotal:
+      rec.invoiceTotal !== null && Number.isFinite(rec.invoiceTotal) ? rec.invoiceTotal : null,
     payments: rec.payments !== null && Number.isFinite(rec.payments) ? rec.payments : null,
     remaining: rec.remaining !== null && Number.isFinite(rec.remaining) ? rec.remaining : null,
     documentationFields: {
@@ -129,72 +121,78 @@ export interface CloudWorkspaceSettings {
 }
 
 /**
- * Ensures the authenticated user's root workspace document exists before any subcollection writes.
+ * Ensures the authenticated user's workspace row exists in Supabase Postgres.
  */
 export async function ensureUserWorkspace(
   uid: string,
   defaults: CloudWorkspaceSettings
 ): Promise<CloudWorkspaceSettings> {
-  const path = `users/${uid}`;
-  try {
-    const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      return {
-        displayName: String(data.displayName || defaults.displayName),
-        hospitalNameEn: String(data.hospitalNameEn || defaults.hospitalNameEn),
-        hospitalNameAr: String(data.hospitalNameAr || defaults.hospitalNameAr),
-        vteStartRule: data.vteStartRule === 'admission_day' ? 'admission_day' : 'next_day',
-        retentionDays: clampNum(Number(data.retentionDays), 1, RETENTION_WINDOW_DAYS),
-        overallComplianceTarget: clampNum(Number(data.overallComplianceTarget), 0, 100),
-      };
-    }
+  const supabase = requireSupabase();
+  const { data: existing, error: fetchError } = await supabase
+    .from('user_workspaces')
+    .select(
+      'display_name, hospital_name_en, hospital_name_ar, vte_start_rule, retention_days, overall_compliance_target'
+    )
+    .eq('user_id', uid)
+    .maybeSingle();
 
-    const payload = {
-      ownerId: uid,
-      displayName: clampStr(defaults.displayName || 'Hospital Auditor', 120),
-      hospitalNameEn: clampStr(defaults.hospitalNameEn || 'ELITEComply Medical Center', 160),
-      hospitalNameAr: clampStr(defaults.hospitalNameAr || 'مركز ELITEComply الطبي', 160),
-      vteStartRule: defaults.vteStartRule === 'admission_day' ? 'admission_day' : 'next_day',
-      retentionDays: RETENTION_WINDOW_DAYS,
-      overallComplianceTarget: clampNum(defaults.overallComplianceTarget, 0, 100),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(userRef, payload);
-    return {
-      ...defaults,
-      retentionDays: RETENTION_WINDOW_DAYS,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  if (fetchError) {
+    throw new Error(`Unable to load workspace settings: ${fetchError.message}`);
   }
+
+  if (existing) {
+    return {
+      displayName: String(existing.display_name || defaults.displayName),
+      hospitalNameEn: String(existing.hospital_name_en || defaults.hospitalNameEn),
+      hospitalNameAr: String(existing.hospital_name_ar || defaults.hospitalNameAr),
+      vteStartRule: existing.vte_start_rule === 'admission_day' ? 'admission_day' : 'next_day',
+      retentionDays: clampNum(Number(existing.retention_days), 1, RETENTION_WINDOW_DAYS),
+      overallComplianceTarget: clampNum(Number(existing.overall_compliance_target), 0, 100),
+    };
+  }
+
+  const payload = {
+    user_id: uid,
+    display_name: clampStr(defaults.displayName || 'Hospital Auditor', 120),
+    hospital_name_en: clampStr(defaults.hospitalNameEn || 'Elite Hospital', 160),
+    hospital_name_ar: clampStr(defaults.hospitalNameAr || 'مستشفى إيليت', 160),
+    vte_start_rule: defaults.vteStartRule === 'admission_day' ? 'admission_day' : 'next_day',
+    retention_days: RETENTION_WINDOW_DAYS,
+    overall_compliance_target: clampNum(defaults.overallComplianceTarget, 0, 100),
+  };
+
+  const { error: insertError } = await supabase.from('user_workspaces').insert(payload);
+  if (insertError) {
+    throw new Error(`Unable to create workspace settings: ${insertError.message}`);
+  }
+
+  return {
+    ...defaults,
+    retentionDays: RETENTION_WINDOW_DAYS,
+  };
 }
 
 export async function updateUserWorkspaceSettings(
   uid: string,
   settings: CloudWorkspaceSettings
 ): Promise<void> {
-  const path = `users/${uid}`;
-  try {
-    const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
-      await ensureUserWorkspace(uid, settings);
-      return;
-    }
-    await updateDoc(userRef, {
-      displayName: clampStr(settings.displayName || 'Hospital Auditor', 120),
-      hospitalNameEn: clampStr(settings.hospitalNameEn || 'ELITEComply Medical Center', 160),
-      hospitalNameAr: clampStr(settings.hospitalNameAr || 'مركز ELITEComply الطبي', 160),
-      vteStartRule: settings.vteStartRule === 'admission_day' ? 'admission_day' : 'next_day',
-      retentionDays: RETENTION_WINDOW_DAYS,
-      overallComplianceTarget: clampNum(settings.overallComplianceTarget, 0, 100),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const supabase = requireSupabase();
+  const payload = {
+    user_id: uid,
+    display_name: clampStr(settings.displayName || 'Hospital Auditor', 120),
+    hospital_name_en: clampStr(settings.hospitalNameEn || 'Elite Hospital', 160),
+    hospital_name_ar: clampStr(settings.hospitalNameAr || 'مستشفى إيليت', 160),
+    vte_start_rule: settings.vteStartRule === 'admission_day' ? 'admission_day' : 'next_day',
+    retention_days: RETENTION_WINDOW_DAYS,
+    overall_compliance_target: clampNum(settings.overallComplianceTarget, 0, 100),
+  };
+
+  const { error } = await supabase
+    .from('user_workspaces')
+    .upsert(payload, { onConflict: 'user_id' });
+
+  if (error) {
+    throw new Error(`Unable to update workspace settings: ${error.message}`);
   }
 }
 
@@ -204,196 +202,156 @@ export async function updateUserWorkspaceSettings(
 export async function fetchCloudSnapshotSummaries(
   uid: string
 ): Promise<DailyCloudSnapshotSummary[]> {
-  const path = `users/${uid}/dailySnapshots`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'dailySnapshots'),
-      where('ownerId', '==', uid),
-      orderBy('snapshotDate', 'desc'),
-      limit(60)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        snapshotDate: String(data.snapshotDate || d.id),
-        batchId: String(data.batchId || ''),
-        fileName: String(data.fileName || ''),
-        uploadedAtIso: String(data.uploadedAtIso || ''),
-        totalRowsParsed: Number(data.totalRowsParsed || 0),
-        coreInpatientCount: Number(data.coreInpatientCount || 0),
-        excludedCount: Number(data.excludedCount || 0),
-        chunkCount: Number(data.chunkCount || 0),
-        patientKeys: Array.isArray(data.patientKeys) ? data.patientKeys.map(String) : [],
-        metricsNextDay: data.metricsNextDay as DailyPaperMetricMap,
-        metricsAdmissionDay: data.metricsAdmissionDay as DailyPaperMetricMap,
-        source: 'cloud',
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('daily_snapshots')
+    .select(
+      'snapshot_date, batch_id, file_name, uploaded_at, total_rows_parsed, core_inpatient_count, excluded_count, patient_keys, metrics_next_day, metrics_admission_day'
+    )
+    .eq('user_id', uid)
+    .order('snapshot_date', { ascending: false })
+    .limit(60);
+
+  if (error) {
+    throw new Error(`Unable to load saved daily snapshots: ${error.message}`);
   }
+
+  return (data || []).map((row) => ({
+    snapshotDate: String(row.snapshot_date),
+    batchId: String(row.batch_id || ''),
+    fileName: String(row.file_name || ''),
+    uploadedAtIso: String(row.uploaded_at || ''),
+    totalRowsParsed: Number(row.total_rows_parsed || 0),
+    coreInpatientCount: Number(row.core_inpatient_count || 0),
+    excludedCount: Number(row.excluded_count || 0),
+    chunkCount: 1,
+    patientKeys: Array.isArray(row.patient_keys) ? row.patient_keys.map(String) : [],
+    metricsNextDay: row.metrics_next_day as DailyPaperMetricMap,
+    metricsAdmissionDay: row.metrics_admission_day as DailyPaperMetricMap,
+    source: 'cloud',
+  }));
 }
 
 /**
- * Loads the chunked BedOccupancyRecord rows for one specific YYYY-MM-DD snapshot date on demand.
+ * Loads the full normalized BedOccupancyRecord[] payload for one YYYY-MM-DD snapshot date on demand.
  */
 export async function fetchCloudSnapshotRecords(
   uid: string,
   snapshotDate: string
 ): Promise<BedOccupancyRecord[]> {
-  const path = `users/${uid}/dailySnapshots/${snapshotDate}/chunks`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'dailySnapshots', snapshotDate, 'chunks'),
-      where('ownerId', '==', uid),
-      orderBy('chunkIndex', 'asc'),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    const records: BedOccupancyRecord[] = [];
-    for (const chunkDoc of snap.docs) {
-      const data = chunkDoc.data();
-      if (Array.isArray(data.records)) {
-        for (const item of data.records) {
-          records.push(item as BedOccupancyRecord);
-        }
-      }
-    }
-    return records;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('daily_snapshot_payloads')
+    .select('records')
+    .eq('user_id', uid)
+    .eq('snapshot_date', snapshotDate)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Unable to load patient records for ${snapshotDate}: ${error.message}`);
   }
+
+  if (!data || !Array.isArray(data.records)) {
+    return [];
+  }
+
+  return data.records as BedOccupancyRecord[];
 }
 
 /**
  * Fetches saved upload batch metadata (last 60 entries).
  */
 export async function fetchCloudImportBatches(uid: string): Promise<HospitalImportBatch[]> {
-  const path = `users/${uid}/importBatches`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'importBatches'),
-      where('ownerId', '==', uid),
-      orderBy('uploadedAtIso', 'desc'),
-      limit(60)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const totalRows = Number(data.totalRowsParsed || 0);
-      const inpatientCount = Number(data.inpatientCoreRows || 0);
-      const excludedRows = Number(data.excludedRows || 0);
-      return {
-        id: String(data.batchId || d.id),
-        fileName: String(data.fileName || ''),
-        sheetName: 'Cloud Archive',
-        reportType: (data.reportType || 'bed_occupancy') as HospitalImportBatch['reportType'],
-        uploadCadence: (data.cadence || 'daily') as HospitalImportBatch['uploadCadence'],
-        uploadedAt: String(data.uploadedAtIso || ''),
-        reportingPeriodStart: String(data.reportingPeriodStart || ''),
-        reportingPeriodEnd: String(data.reportingPeriodEnd || ''),
-        headerRowNumber: Number(data.headerRowNumber || 3),
-        ignoredTitleRowCount: Math.max(0, Number(data.headerRowNumber || 3) - 1),
-        totalRows,
-        validRows: totalRows,
-        errorRowCount: 0,
-        inpatientCount,
-        homeCareCount: 0,
-        excludedNonInpatientCount: excludedRows,
-        rowSignature: String(data.batchId || d.id),
-        isDuplicateWarning: false,
-        overlapsBatchIds: [],
-        isDemoData: false,
-        issues: [],
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('import_batches')
+    .select(
+      'batch_id, report_type, cadence, file_name, reporting_period_start, reporting_period_end, uploaded_at, total_rows_parsed, inpatient_core_rows, excluded_rows, header_row_number'
+    )
+    .eq('user_id', uid)
+    .order('uploaded_at', { ascending: false })
+    .limit(60);
+
+  if (error) {
+    throw new Error(`Unable to load upload history: ${error.message}`);
   }
+
+  return (data || []).map((row) => {
+    const totalRows = Number(row.total_rows_parsed || 0);
+    const inpatientCount = Number(row.inpatient_core_rows || 0);
+    const excludedRows = Number(row.excluded_rows || 0);
+    const headerRowNumber = Number(row.header_row_number || 3);
+
+    return {
+      id: String(row.batch_id),
+      fileName: String(row.file_name || ''),
+      sheetName: 'Saved History',
+      reportType: (row.report_type || 'bed_occupancy') as HospitalImportBatch['reportType'],
+      uploadCadence: (row.cadence || 'daily') as HospitalImportBatch['uploadCadence'],
+      uploadedAt: String(row.uploaded_at || ''),
+      reportingPeriodStart: String(row.reporting_period_start || ''),
+      reportingPeriodEnd: String(row.reporting_period_end || ''),
+      headerRowNumber,
+      ignoredTitleRowCount: Math.max(0, headerRowNumber - 1),
+      totalRows,
+      validRows: totalRows,
+      errorRowCount: 0,
+      inpatientCount,
+      homeCareCount: 0,
+      excludedNonInpatientCount: excludedRows,
+      rowSignature: String(row.batch_id),
+      isDuplicateWarning: false,
+      overlapsBatchIds: [],
+      isDemoData: false,
+      issues: [],
+    };
+  });
 }
 
 /**
- * Automatically deletes any dailySnapshots (and their chunk subcollections) and importBatches
- * strictly older than the 45-day rolling retention cutoff.
+ * Automatically deletes any daily_snapshots (cascading to payloads) and import_batches
+ * older than the 45-day rolling retention cutoff.
  */
 export async function pruneExpiredCloudData(
   uid: string,
   latestDateAnchor?: string | null
 ): Promise<{ prunedDates: string[]; cutoffDate: string }> {
+  const supabase = requireSupabase();
   const cutoffDate = computeRetentionCutoffDate(latestDateAnchor, RETENTION_WINDOW_DAYS);
-  const prunedDates: string[] = [];
 
-  const snapshotsPath = `users/${uid}/dailySnapshots`;
-  try {
-    const summaries = await fetchCloudSnapshotSummaries(uid);
-    const expiredSummaries = summaries.filter(
-      (s) => !isDateWithinRetention(s.snapshotDate, cutoffDate)
-    );
+  const summaries = await fetchCloudSnapshotSummaries(uid);
+  const expiredDates = summaries
+    .filter((s) => !isDateWithinRetention(s.snapshotDate, cutoffDate))
+    .map((s) => s.snapshotDate);
 
-    for (const exp of expiredSummaries) {
-      // Delete chunk subcollection first
-      const chunksPath = `users/${uid}/dailySnapshots/${exp.snapshotDate}/chunks`;
-      const chunksSnap = await getDocs(
-        query(
-          collection(db, 'users', uid, 'dailySnapshots', exp.snapshotDate, 'chunks'),
-          where('ownerId', '==', uid),
-          limit(100)
-        )
-      );
-      if (!chunksSnap.empty) {
-        const chunkBatch = writeBatch(db);
-        chunksSnap.docs.forEach((cd) => chunkBatch.delete(cd.ref));
-        try {
-          await chunkBatch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, chunksPath);
-        }
-      }
+  if (expiredDates.length > 0) {
+    const { error: deleteSnapError } = await supabase
+      .from('daily_snapshots')
+      .delete()
+      .eq('user_id', uid)
+      .in('snapshot_date', expiredDates);
 
-      // Delete parent daily snapshot doc
-      try {
-        await deleteDoc(doc(db, 'users', uid, 'dailySnapshots', exp.snapshotDate));
-        prunedDates.push(exp.snapshotDate);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `${snapshotsPath}/${exp.snapshotDate}`);
-      }
+    if (deleteSnapError) {
+      throw new Error(`Unable to prune expired snapshots: ${deleteSnapError.message}`);
     }
-
-    // Also prune expired importBatches older than cutoffDate
-    const batchesPath = `users/${uid}/importBatches`;
-    const batchesSnap = await getDocs(
-      query(
-        collection(db, 'users', uid, 'importBatches'),
-        where('ownerId', '==', uid),
-        limit(100)
-      )
-    );
-    const expiredBatchRefs = batchesSnap.docs.filter((d) => {
-      const start = String(d.data().reportingPeriodStart || '');
-      return start.length === 10 && !isDateWithinRetention(start, cutoffDate);
-    });
-    if (expiredBatchRefs.length > 0) {
-      const delBatch = writeBatch(db);
-      expiredBatchRefs.forEach((d) => delBatch.delete(d.ref));
-      try {
-        await delBatch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, batchesPath);
-      }
-    }
-
-    return { prunedDates, cutoffDate };
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('{"error":')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.DELETE, snapshotsPath);
   }
+
+  // Prune expired import_batches older than cutoffDate
+  const { error: deleteBatchError } = await supabase
+    .from('import_batches')
+    .delete()
+    .eq('user_id', uid)
+    .lt('reporting_period_start', cutoffDate);
+
+  if (deleteBatchError) {
+    throw new Error(`Unable to prune expired upload batches: ${deleteBatchError.message}`);
+  }
+
+  return { prunedDates: expiredDates, cutoffDate };
 }
 
 /**
- * Persists uploaded Bed Occupancy snapshots to Firestore (summary + <=30-row chunks + batch log)
+ * Persists uploaded Bed Occupancy snapshots to Supabase Postgres (summary + payload + batch log)
  * and immediately enforces the 45-day rolling retention auto-prune policy.
  */
 export async function saveBedUploadToCloudAndPrune(
@@ -406,6 +364,7 @@ export async function saveBedUploadToCloudAndPrune(
   prunedDates: string[];
   cutoffDate: string;
 }> {
+  const supabase = requireSupabase();
   await ensureUserWorkspace(uid, workspaceDefaults);
 
   const dailySnapshots = buildDailyBedSnapshots(bedRecords, [batchMeta]);
@@ -420,128 +379,89 @@ export async function saveBedUploadToCloudAndPrune(
     const allRows = [
       ...snap.coreInpatients,
       ...snap.excludedRecords.map((e) => e.record),
-    ];
-    const chunks: Record<string, unknown>[][] = [];
-    for (let i = 0; i < allRows.length; i += CHUNK_SIZE) {
-      chunks.push(allRows.slice(i, i + CHUNK_SIZE).map(sanitizeBedRecordForCloud));
-    }
-    if (chunks.length === 0) chunks.push([]);
+    ].map(sanitizeBedRecordForCloud);
 
-    const summary = buildSummaryFromBedSnapshot(snap, batchMeta, chunks.length, 'cloud');
-    const summaryPath = `users/${uid}/dailySnapshots/${snapshotDate}`;
-    const summaryRef = doc(db, 'users', uid, 'dailySnapshots', snapshotDate);
+    const summary = buildSummaryFromBedSnapshot(snap, batchMeta, 1, 'cloud');
 
-    try {
-      const existingSummarySnap = await getDoc(summaryRef);
-      const wb = writeBatch(db);
+    const { data: upsertedSnap, error: snapError } = await supabase
+      .from('daily_snapshots')
+      .upsert(
+        {
+          user_id: uid,
+          snapshot_date: snapshotDate,
+          batch_id: sanitizeId(summary.batchId, `batch_${snapshotDate}`),
+          file_name: clampStr(summary.fileName, 200),
+          uploaded_at: summary.uploadedAtIso || new Date().toISOString(),
+          total_rows_parsed: clampNum(summary.totalRowsParsed, 0, 20000),
+          core_inpatient_count: clampNum(summary.coreInpatientCount, 0, 5000),
+          excluded_count: clampNum(summary.excludedCount, 0, 5000),
+          patient_keys: summary.patientKeys.slice(0, 1500).map((k) => clampStr(k, 200)),
+          metrics_next_day: sanitizePaperMetrics(summary.metricsNextDay),
+          metrics_admission_day: sanitizePaperMetrics(summary.metricsAdmissionDay),
+        },
+        { onConflict: 'user_id,snapshot_date' }
+      )
+      .select('id')
+      .single();
 
-      const commonFields = {
-        batchId: sanitizeId(summary.batchId, `batch_${snapshotDate}`),
-        fileName: clampStr(summary.fileName, 200),
-        uploadedAtIso: clampStr(summary.uploadedAtIso, 40),
-        totalRowsParsed: clampNum(summary.totalRowsParsed, 0, 20000),
-        coreInpatientCount: clampNum(summary.coreInpatientCount, 0, 5000),
-        excludedCount: clampNum(summary.excludedCount, 0, 5000),
-        chunkCount: clampNum(chunks.length, 0, 100),
-        patientKeys: summary.patientKeys.slice(0, 1500).map((k) => clampStr(k, 200)),
-        metricsNextDay: sanitizePaperMetrics(summary.metricsNextDay),
-        metricsAdmissionDay: sanitizePaperMetrics(summary.metricsAdmissionDay),
-        updatedAt: serverTimestamp(),
-      };
-
-      if (existingSummarySnap.exists()) {
-        wb.update(summaryRef, commonFields);
-      } else {
-        wb.set(summaryRef, {
-          ownerId: uid,
-          snapshotDate,
-          ...commonFields,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      // Inspect existing chunks so we update existing chunk IDs, create new ones, and delete excess
-      const existingChunksSnap = await getDocs(
-        query(
-          collection(db, 'users', uid, 'dailySnapshots', snapshotDate, 'chunks'),
-          where('ownerId', '==', uid),
-          limit(100)
-        )
+    if (snapError || !upsertedSnap) {
+      throw new Error(
+        `Unable to save snapshot summary for ${snapshotDate}: ${snapError?.message || 'Unknown error'}`
       );
-      const existingChunkIds = new Set(existingChunksSnap.docs.map((d) => d.id));
-      const nextChunkIds = new Set(chunks.map((_, idx) => `chunk_${idx}`));
-
-      existingChunksSnap.docs.forEach((cd) => {
-        if (!nextChunkIds.has(cd.id)) {
-          wb.delete(cd.ref);
-        }
-      });
-
-      // Write fresh <=30-record chunks atomically with the parent snapshot
-      chunks.forEach((chunkRecords, idx) => {
-        const chunkId = `chunk_${idx}`;
-        const chunkRef = doc(
-          db,
-          'users',
-          uid,
-          'dailySnapshots',
-          snapshotDate,
-          'chunks',
-          chunkId
-        );
-        if (existingChunkIds.has(chunkId)) {
-          wb.update(chunkRef, {
-            records: chunkRecords,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          wb.set(chunkRef, {
-            ownerId: uid,
-            snapshotDate,
-            chunkIndex: idx,
-            records: chunkRecords,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      });
-
-      await wb.commit();
-      savedSummaries.push(summary);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, summaryPath);
     }
+
+    const { error: payloadError } = await supabase
+      .from('daily_snapshot_payloads')
+      .upsert(
+        {
+          snapshot_id: upsertedSnap.id,
+          user_id: uid,
+          snapshot_date: snapshotDate,
+          records: allRows,
+        },
+        { onConflict: 'snapshot_id' }
+      );
+
+    if (payloadError) {
+      throw new Error(
+        `Unable to save patient rows for ${snapshotDate}: ${payloadError.message}`
+      );
+    }
+
+    savedSummaries.push(summary);
   }
 
   // Record upload batch metadata
   const safeBatchId = sanitizeId(batchMeta.id, `batch_${Date.now()}`);
-  const batchPath = `users/${uid}/importBatches/${safeBatchId}`;
   const normalizedCadence =
     batchMeta.uploadCadence === 'weekly' || batchMeta.uploadCadence === 'monthly'
       ? batchMeta.uploadCadence
       : 'daily';
-  try {
-    await setDoc(doc(db, 'users', uid, 'importBatches', safeBatchId), {
-      ownerId: uid,
-      batchId: safeBatchId,
-      reportType: batchMeta.reportType,
+
+  const { error: batchError } = await supabase.from('import_batches').upsert(
+    {
+      user_id: uid,
+      batch_id: safeBatchId,
+      report_type: batchMeta.reportType,
       cadence: normalizedCadence,
-      fileName: clampStr(batchMeta.fileName, 200),
-      reportingPeriodStart: clampStr(batchMeta.reportingPeriodStart, 20),
-      reportingPeriodEnd: clampStr(batchMeta.reportingPeriodEnd, 20),
-      uploadedAtIso: clampStr(batchMeta.uploadedAt || new Date().toISOString(), 40),
-      totalRowsParsed: clampNum(batchMeta.totalRows, 0, 20000),
-      inpatientCoreRows: clampNum(batchMeta.inpatientCount, 0, 20000),
-      excludedRows: clampNum(
+      file_name: clampStr(batchMeta.fileName, 200),
+      reporting_period_start: sanitizeIsoDate(batchMeta.reportingPeriodStart),
+      reporting_period_end: sanitizeIsoDate(batchMeta.reportingPeriodEnd),
+      uploaded_at: batchMeta.uploadedAt || new Date().toISOString(),
+      total_rows_parsed: clampNum(batchMeta.totalRows, 0, 20000),
+      inpatient_core_rows: clampNum(batchMeta.inpatientCount, 0, 20000),
+      excluded_rows: clampNum(
         (batchMeta.homeCareCount || 0) + (batchMeta.excludedNonInpatientCount || 0),
         0,
         20000
       ),
-      headerRowNumber: clampNum(batchMeta.headerRowNumber || 3, 1, 20),
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, batchPath);
+      header_row_number: clampNum(batchMeta.headerRowNumber || 3, 1, 20),
+    },
+    { onConflict: 'user_id,batch_id', ignoreDuplicates: true }
+  );
+
+  if (batchError) {
+    throw new Error(`Unable to record upload batch: ${batchError.message}`);
   }
 
   // Enforce automatic 45-day rolling retention immediately after upload

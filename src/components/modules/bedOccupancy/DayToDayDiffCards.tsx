@@ -34,7 +34,7 @@ function DeltaIndicator({
   if (delta === null) {
     return (
       <span className="text-[11px] font-mono-data text-slate-400">
-        {lang === 'ar' ? 'يوم أساس واحد' : 'Single-day baseline'}
+        {lang === 'ar' ? 'يوم واحد فقط' : 'Single day'}
       </span>
     );
   }
@@ -89,30 +89,28 @@ export function DayToDayDiffCards({
 
   return (
     <section
-      aria-label={lang === 'ar' ? 'بطاقات فروقات اليوم مقارنة باليوم السابق' : 'Day-to-Day Diff Stat Cards'}
-      className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+      aria-label={lang === 'ar' ? 'المقارنة اليومية' : 'Daily comparison'}
+      className="surface-card rounded-xl overflow-hidden"
     >
       {/* Header Row */}
-      <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[#0B1F3A]">
-            {lang === 'ar'
-              ? 'فروقات الأداء اليومي (اليوم مقابل اليوم السابق)'
-              : 'Day-to-Day Diff Stat Cards'}
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-slate-900">
+            {lang === 'ar' ? 'المقارنة اليومية' : 'Daily comparison'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            <span className="font-mono-data font-medium text-[#0B1F3A]">
+            <span className="font-mono-data font-medium text-slate-800">
               {lang === 'ar' ? diff.comparisonLabelAr : diff.comparisonLabelEn}
             </span>
             <span className="mx-1.5" aria-hidden="true">·</span>
             <span>
               {vteStartRule === 'next_day'
                 ? lang === 'ar'
-                  ? 'قاعدة VTE: أمس (دخول سابق) · اليوم (دخول حديث)'
-                  : 'VTE Rule: Yesterday (Prior Adm) · Today (Recent Adm)'
+                  ? 'قاعدة VTE: اليوم التالي للدخول (LOS ≥ 1)'
+                  : 'VTE rule: Next day (LOS ≥ 1)'
                 : lang === 'ar'
-                ? 'قاعدة VTE: اليوم فقط (الكل)'
-                : 'VTE Rule: Today Only (All)'}
+                ? 'قاعدة VTE: من يوم الدخول (LOS ≥ 0)'
+                : 'VTE rule: Admission day (LOS ≥ 0)'}
             </span>
           </p>
         </div>

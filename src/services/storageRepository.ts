@@ -31,11 +31,18 @@ class LocalStorageRepository implements DataRepository {
       }
       const parsed = JSON.parse(raw) as Partial<AppState>;
       const fallback = createInitialAppState();
+      const mergedHospital = { ...fallback.hospital, ...(parsed.hospital || {}) };
+      if (/al-?noor/i.test(mergedHospital.nameEn || '')) {
+        mergedHospital.nameEn = fallback.hospital.nameEn;
+      }
+      if (/النور/.test(mergedHospital.nameAr || '')) {
+        mergedHospital.nameAr = fallback.hospital.nameAr;
+      }
       // Merge with defaults to prevent undefined keys across schema iterations
       return {
         ...fallback,
         ...parsed,
-        hospital: { ...fallback.hospital, ...(parsed.hospital || {}) },
+        hospital: mergedHospital,
         targets: {
           ...fallback.targets,
           ...(parsed.targets || {}),

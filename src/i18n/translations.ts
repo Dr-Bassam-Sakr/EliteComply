@@ -60,7 +60,7 @@ export const translations = {
       notes: 'Notes',
       source: 'Source',
       verifiedAudit: 'Verified Audit',
-      importedRecord: 'Imported (Unverified)',
+      importedRecord: 'Needs review',
       noData: 'No records match the current filters.',
       numeratorDenominator: 'Completed / Applicable',
       sampleSize: 'Sample Size',
@@ -325,7 +325,7 @@ export const translations = {
     growth: {
       title: 'ELITEComply Growth Center',
       subtitle: 'Platform roadmap, configurable active governance rules, and clearly separated future expansion modules.',
-      honestBanner: 'Transparency Notice: Only modules labeled "Active" are operational in this Version 1.0 prototype. Modules listed as "Available Configuration", "Under Development", or "Planned Future" are clearly marked and not simulated as live.',
+      honestBanner: 'Only modules marked "Active" are currently live. Items labeled "Configurable Option", "Under Development", or "Planned" are shown for roadmap visibility.',
       phaseActive: 'Active in v1.0',
       phaseAvailable: 'Configurable Option',
       phaseInDev: 'Under Development',
@@ -336,7 +336,7 @@ export const translations = {
       quickConfigDesc: 'Enable or disable active departments and documentation requirements directly. Changes immediately update audit checklists and compliance calculations.',
       dependencies: 'Future Technical Dependencies',
       futureArchTitle: 'Future Production Architecture Readiness',
-      futureArchDesc: 'This prototype isolates storage behind a repository layer so Firebase/Firestore, enterprise authentication, multi-hospital tenancy, RBAC permissions, and HL7/FHIR EMR interfaces can be connected in later phases without rewriting analytics.',
+      futureArchDesc: 'Storage is isolated behind a repository layer backed by Supabase Postgres and Google OAuth, ready for multi-hospital workspaces, role-based access, and HL7/FHIR EMR integration without rewriting analytics.',
     },
     settings: {
       title: 'Settings',
@@ -868,7 +868,7 @@ export const translations = {
       quickConfigDesc: 'فعّل أو عطّل الأقسام ومتطلبات التدقيق النشطة مباشرة. تنعكس التغييرات فوراً على قوائم التدقيق وحسابات الالتزام.',
       dependencies: 'المتطلبات التقنية المستقبلية',
       futureArchTitle: 'الجاهزية المعمارية للإنتاج المستقبلي',
-      futureArchDesc: 'تم عزل طبقة التخزين في هذا النموذج بحيث يمكن ربط Firebase/Firestore، والمصادقة الإنتاجية، وحسابات المستشفيات المتعددة، والصلاحيات حسب الدور، والتكامل المعتمد مع أنظمة الملف الطبي الإلكتروني (EMR) لاحقاً دون إعادة كتابة محرك التحليلات.',
+      futureArchDesc: 'تم عزل طبقة التخزين عبر Supabase Postgres وتسجيل الدخول بحساب Google، مما يتيح التوسع لاحقاً إلى حسابات المستشفيات المتعددة، والصلاحيات حسب الدور، والتكامل مع أنظمة الملف الطبي الإلكتروني (EMR) دون إعادة كتابة محرك التحليلات.',
     },
     settings: {
       title: 'الإعدادات',
