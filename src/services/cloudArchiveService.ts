@@ -197,10 +197,10 @@ export async function updateUserWorkspaceSettings(
 }
 
 /**
- * Fetches lightweight daily snapshot headers (capped at 60 to catch & prune anything > 45 days).
+ * Fetches lightweight shared daily snapshot headers (capped at 60 to catch & prune anything > 45 days).
  */
 export async function fetchCloudSnapshotSummaries(
-  uid: string
+  _uid?: string
 ): Promise<DailyCloudSnapshotSummary[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
@@ -208,7 +208,6 @@ export async function fetchCloudSnapshotSummaries(
     .select(
       'snapshot_date, batch_id, file_name, uploaded_at, total_rows_parsed, core_inpatient_count, excluded_count, patient_keys, metrics_next_day, metrics_admission_day'
     )
-    .eq('user_id', uid)
     .order('snapshot_date', { ascending: false })
     .limit(60);
 
@@ -233,17 +232,16 @@ export async function fetchCloudSnapshotSummaries(
 }
 
 /**
- * Loads the full normalized BedOccupancyRecord[] payload for one YYYY-MM-DD snapshot date on demand.
+ * Loads the full normalized BedOccupancyRecord[] payload for one shared YYYY-MM-DD snapshot date on demand.
  */
 export async function fetchCloudSnapshotRecords(
-  uid: string,
+  _uid: string,
   snapshotDate: string
 ): Promise<BedOccupancyRecord[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('daily_snapshot_payloads')
     .select('records')
-    .eq('user_id', uid)
     .eq('snapshot_date', snapshotDate)
     .maybeSingle();
 
@@ -259,16 +257,15 @@ export async function fetchCloudSnapshotRecords(
 }
 
 /**
- * Fetches saved upload batch metadata (last 60 entries).
+ * Fetches shared upload batch metadata (last 60 entries).
  */
-export async function fetchCloudImportBatches(uid: string): Promise<HospitalImportBatch[]> {
+export async function fetchCloudImportBatches(_uid?: string): Promise<HospitalImportBatch[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('import_batches')
     .select(
       'batch_id, report_type, cadence, file_name, reporting_period_start, reporting_period_end, uploaded_at, total_rows_parsed, inpatient_core_rows, excluded_rows, header_row_number'
     )
-    .eq('user_id', uid)
     .order('uploaded_at', { ascending: false })
     .limit(60);
 
@@ -328,7 +325,6 @@ export async function pruneExpiredCloudData(
     const { error: deleteSnapError } = await supabase
       .from('daily_snapshots')
       .delete()
-      .eq('user_id', uid)
       .in('snapshot_date', expiredDates);
 
     if (deleteSnapError) {
@@ -340,7 +336,6 @@ export async function pruneExpiredCloudData(
   const { error: deleteBatchError } = await supabase
     .from('import_batches')
     .delete()
-    .eq('user_id', uid)
     .lt('reporting_period_start', cutoffDate);
 
   if (deleteBatchError) {
@@ -399,7 +394,7 @@ export async function saveBedUploadToCloudAndPrune(
           metrics_next_day: sanitizePaperMetrics(summary.metricsNextDay),
           metrics_admission_day: sanitizePaperMetrics(summary.metricsAdmissionDay),
         },
-        { onConflict: 'user_id,snapshot_date' }
+        { onConflict: 'snapshot_date' }
       )
       .select('id')
       .single();
@@ -457,7 +452,7 @@ export async function saveBedUploadToCloudAndPrune(
       ),
       header_row_number: clampNum(batchMeta.headerRowNumber || 3, 1, 20),
     },
-    { onConflict: 'user_id,batch_id', ignoreDuplicates: true }
+    { onConflict: 'batch_id', ignoreDuplicates: true }
   );
 
   if (batchError) {
