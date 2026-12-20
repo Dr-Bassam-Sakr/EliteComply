@@ -43,6 +43,7 @@ import {
   evaluateDocCategoryStatus,
   getCleanedBedRecord,
 } from '../../utils/bedOccupancyAuditEngine';
+import { BridgeAutoFetchPanel } from './upload/BridgeAutoFetchPanel';
 import { DayOverDayPanel } from './bedOccupancy/DayOverDayPanel';
 import { ExcludedRecordsPanel } from './bedOccupancy/ExcludedRecordsPanel';
 import { SingleFieldReviewPanel } from './bedOccupancy/SingleFieldReviewPanel';
@@ -1071,6 +1072,9 @@ export function DataImportValidation() {
         </div>
       </div>
 
+      {/* Android Auto-Fetch Occupancy Bridge Status & Control */}
+      <BridgeAutoFetchPanel />
+
       {/* Top Validation, Multi-Day & Exclusion Separation KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
         <KpiCard
@@ -1280,7 +1284,7 @@ export function DataImportValidation() {
                             : 'Unmatched',
                         };
                       }),
-                      'ELITEComply_Daily_Bed_Occupancy_Review.csv'
+                      'ELITEComply_Daily_Bed_Occupancy_Review.xlsx'
                     )
                   }
                   className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"
@@ -2303,7 +2307,7 @@ export function DataImportValidation() {
                       Raw_Value: i.rawValue,
                       Message: i.message,
                     })),
-                    'ELITEComply_Hospital_Validation_Issues.csv'
+                    'ELITEComply_Hospital_Validation_Issues.xlsx'
                   )
                 }
                 className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"

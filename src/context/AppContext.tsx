@@ -18,6 +18,17 @@ import {
   saveBedUploadToCloudAndPrune,
   updateUserWorkspaceSettings,
 } from '../services/cloudArchiveService';
+import {
+  bridgeBatchIdFromSha256,
+  BridgeOccupancyFeed,
+  BridgeSyncConfig,
+  downloadAndParseBridgeFeed,
+  fetchBridgeSyncConfig,
+  fetchRecentBridgeFeeds,
+  ParsedBridgeImportPayload,
+  selectLatestFeedPerDate,
+  updateBridgeSyncConfig,
+} from '../services/bridgeFeedService';
 import { getTranslations, TranslationSet } from '../i18n/translations';
 import { storageRepository } from '../services/storageRepository';
 import {
@@ -132,6 +143,14 @@ interface AppContextValue {
   cloudError: string | null;
   cloudSavedCount: number;
   loadingCloudDates: boolean;
+  // Android Auto-Fetch Bridge state & controls
+  bridgeConfig: BridgeSyncConfig | null;
+  bridgeFeeds: BridgeOccupancyFeed[];
+  bridgeSyncing: boolean;
+  bridgeError: string | null;
+  syncBridgeFeedsNow: (forceReingestLatest?: boolean) => Promise<void>;
+  triggerBridgeFetchNow: () => Promise<void>;
+  updateBridgeSchedule: (scheduleHours: number[], enabled: boolean) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOutCloud: () => Promise<void>;
   refreshCloudArchive: () => Promise<void>;
@@ -273,6 +292,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Supabase Auth & Cloud History state
   const [authReady, setAuthReady] = useState(false);
+  const [bridgeConfig, setBridgeConfig] = useState<BridgeSyncConfig | null>(null);
+  const [bridgeFeeds, setBridgeFeeds] = useState<BridgeOccupancyFeed[]>([]);
+  const [bridgeSyncing, setBridgeSyncing] = useState(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const bridgeSyncInFlightRef = useRef(false);
+  const ingestedBridgeBatchIdsRef = useRef<Set<string>>(new Set());
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('signed_out');
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -484,6 +509,160 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void ensureCloudDatesLoaded(cloudUser.uid, toEnsure);
   }, [cloudUser, effectiveSelectedDates, availableReportingDates, ensureCloudDatesLoaded]);
 
+  // Sync auto-fetched Android Bridge .xlsx snapshots from occupancy-exports into dashboard & 45-day archive
+  const syncBridgeFeedsForUser = useCallback(
+    async (
+      user: CloudUser,
+      knownCloudBatchIds?: Set<string>,
+      forceReingestLatest = false
+    ) => {
+      if (bridgeSyncInFlightRef.current) return;
+      bridgeSyncInFlightRef.current = true;
+      setBridgeSyncing(true);
+      setBridgeError(null);
+      try {
+        const [cfg, feeds] = await Promise.all([
+          fetchBridgeSyncConfig(),
+          fetchRecentBridgeFeeds(40),
+        ]);
+        setBridgeConfig(cfg);
+        setBridgeFeeds(feeds);
+
+        const latestPerDate = selectLatestFeedPerDate(feeds, 7);
+        if (latestPerDate.length === 0) return;
+
+        const knownIds = new Set<string>(ingestedBridgeBatchIdsRef.current);
+        if (knownCloudBatchIds) {
+          knownCloudBatchIds.forEach((id) => knownIds.add(id));
+        }
+        rawState.hospitalImports.batches.forEach((b) => knownIds.add(b.id));
+
+        let toIngest = latestPerDate.filter(
+          (f) => !knownIds.has(bridgeBatchIdFromSha256(f.sha256))
+        );
+        if (forceReingestLatest && toIngest.length === 0 && latestPerDate.length > 0) {
+          toIngest = [latestPerDate[0]];
+        }
+        if (toIngest.length === 0) return;
+
+        const parsedPayloads: ParsedBridgeImportPayload[] = [];
+        for (const feed of toIngest) {
+          try {
+            const parsed = await downloadAndParseBridgeFeed(feed);
+            if (parsed.bedOccupancyRecords.length > 0) {
+              parsedPayloads.push(parsed);
+            }
+          } catch (feedErr) {
+            console.error(`Failed to parse bridge feed ${feed.storagePath}:`, feedErr);
+          }
+        }
+        if (parsedPayloads.length === 0) return;
+
+        // Sort oldest -> newest so the newest snapshot wins as the active focus date
+        parsedPayloads.sort((a, b) => a.feed.cairoDate.localeCompare(b.feed.cairoDate));
+        const newestDate = parsedPayloads[parsedPayloads.length - 1].feed.cairoDate;
+
+        // 1. Update in-memory dashboard state immediately
+        setState((prev) => {
+          const incomingDates = new Set(parsedPayloads.map((p) => p.feed.cairoDate));
+          const incomingBatchIds = new Set(parsedPayloads.map((p) => p.batch.id));
+          const keptBatches = prev.hospitalImports.batches.filter(
+            (b) => !b.isDemoData && !incomingBatchIds.has(b.id)
+          );
+          const keptBed = prev.hospitalImports.bedOccupancyRecords.filter((r) => {
+            const d = (r.censusDate || '').slice(0, 10);
+            return !incomingDates.has(d) && !r.batchId.includes('demo');
+          });
+          const mergedBed = [
+            ...keptBed,
+            ...parsedPayloads.flatMap((p) => p.bedOccupancyRecords),
+          ];
+          const mergedBatches = [
+            ...keptBatches,
+            ...parsedPayloads.map((p) => p.batch),
+          ];
+          const pruned = pruneLocalHospitalImportsTo45Days(
+            {
+              ...prev.hospitalImports,
+              batches: mergedBatches,
+              bedOccupancyRecords: mergedBed,
+            },
+            newestDate
+          );
+          const nextLinks = computeSmartPatientMatches(
+            pruned.nextImports.bedOccupancyRecords,
+            pruned.nextImports.dischargeRecords,
+            pruned.nextImports.drgRecords,
+            prev.hospitalImports.matchLinks
+          );
+          return {
+            ...prev,
+            hospitalImports: {
+              ...pruned.nextImports,
+              matchLinks: nextLinks,
+            },
+          };
+        });
+
+        setSelectedReportingDateState(newestDate);
+        setSelectedDatesState([newestDate]);
+        setDatePreset('latest');
+        setTrackingScope('daily');
+        setDataSourceModeState('uploaded');
+        storageRepository.saveDataSourceMode('uploaded');
+
+        // 2. Persist parsed snapshots to user's 45-day cloud archive
+        const allSaved: DailyCloudSnapshotSummary[] = [];
+        const allPruned = new Set<string>();
+        for (const item of parsedPayloads) {
+          const res = await saveBedUploadToCloudAndPrune(
+            user.uid,
+            item.batch,
+            item.bedOccupancyRecords,
+            {
+              displayName: user.displayName || 'Hospital Auditor',
+              hospitalNameEn: rawState.hospital.nameEn,
+              hospitalNameAr: rawState.hospital.nameAr,
+              vteStartRule: rawState.targets.vteStartRule || 'next_day',
+              retentionDays: RETENTION_WINDOW_DAYS,
+              overallComplianceTarget: rawState.targets.overallComplianceTarget,
+            }
+          );
+          ingestedBridgeBatchIdsRef.current.add(item.batch.id);
+          allSaved.push(...res.savedSummaries);
+          res.prunedDates.forEach((d) => allPruned.add(d));
+          res.savedSummaries.forEach((s) => loadedCloudDatesRef.current.add(s.snapshotDate));
+        }
+
+        if (allSaved.length > 0) {
+          setCloudSummaries((prev) => {
+            const map = new Map(prev.map((s) => [s.snapshotDate, s]));
+            allSaved.forEach((s) => map.set(s.snapshotDate, s));
+            allPruned.forEach((d) => map.delete(d));
+            return Array.from(map.values()).sort((a, b) =>
+              b.snapshotDate.localeCompare(a.snapshotDate)
+            );
+          });
+        }
+
+        showToast(
+          lang === 'ar'
+            ? `تم تحميل ${parsedPayloads.length} تقرير إشغال تلقائي من الجسر (${newestDate})`
+            : `Auto-synced ${parsedPayloads.length} Occupancy snapshot${parsedPayloads.length > 1 ? 's' : ''} from Android Bridge (${newestDate})`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Bridge auto-sync failed';
+        setBridgeError(msg);
+        console.error('Bridge auto-sync error:', err);
+      } finally {
+        bridgeSyncInFlightRef.current = false;
+        setBridgeSyncing(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lang]
+  );
+
   // Load cloud history on auth state change
   const hydrateCloudArchiveForUser = useCallback(
     async (user: CloudUser) => {
@@ -578,6 +757,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         setCloudSyncStatus('synced');
+
+        // Auto-ingest any new 6-hour Android Bridge Occupancy .xlsx snapshots
+        const knownCloudBatchIds = new Set(batches.map((b) => b.id));
+        void syncBridgeFeedsForUser(user, knownCloudBatchIds, false);
       } catch (err) {
         console.error('Cloud history sync failed:', err);
         setCloudSyncStatus('error');
@@ -608,6 +791,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         setCloudSyncStatus('signed_out');
         setCloudSummaries([]);
+        setBridgeConfig(null);
+        setBridgeFeeds([]);
+        ingestedBridgeBatchIdsRef.current.clear();
         loadedCloudDatesRef.current.clear();
       }
     });
@@ -622,6 +808,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         setCloudSyncStatus('signed_out');
         setCloudSummaries([]);
+        setBridgeConfig(null);
+        setBridgeFeeds([]);
+        ingestedBridgeBatchIdsRef.current.clear();
         loadedCloudDatesRef.current.clear();
       }
     });
@@ -1304,6 +1493,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [cloudUser, lang, rawState.hospital, rawState.targets, showToast]
   );
 
+  // Periodic 5-minute check for new 6-hour Android Bridge snapshots while tab is visible
+  useEffect(() => {
+    if (!cloudUser) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void syncBridgeFeedsForUser(cloudUser, undefined, false);
+      }
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [cloudUser, syncBridgeFeedsForUser]);
+
+  const syncBridgeFeedsNow = useCallback(
+    async (forceReingestLatest = false) => {
+      if (!cloudUser) return;
+      await syncBridgeFeedsForUser(cloudUser, undefined, forceReingestLatest);
+    },
+    [cloudUser, syncBridgeFeedsForUser]
+  );
+
+  const triggerBridgeFetchNow = useCallback(async () => {
+    if (!cloudUser) return;
+    setBridgeError(null);
+    try {
+      const updated = await updateBridgeSyncConfig({ triggerRunNow: true });
+      setBridgeConfig(updated);
+      showToast(
+        lang === 'ar'
+          ? 'تم إرسال طلب التحديث الفوري إلى جسر الأندرويد (~30 ثانية)'
+          : 'Fetch-Now requested — Android Bridge will run within ~30s'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to trigger Fetch Now';
+      setBridgeError(msg);
+      showToast(msg);
+    }
+  }, [cloudUser, lang, showToast]);
+
+  const updateBridgeSchedule = useCallback(
+    async (scheduleHours: number[], enabled: boolean) => {
+      if (!cloudUser) return;
+      setBridgeError(null);
+      try {
+        const updated = await updateBridgeSyncConfig({ scheduleHours, enabled });
+        setBridgeConfig(updated);
+        showToast(
+          lang === 'ar'
+            ? 'تم حفظ إعدادات جدول الجسر التلقائي'
+            : 'Bridge auto-fetch schedule updated'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to update bridge schedule';
+        setBridgeError(msg);
+        showToast(msg);
+      }
+    },
+    [cloudUser, lang, showToast]
+  );
+
   const saveHospitalImportBatch = useCallback(
     (payload: {
       batch: HospitalImportBatch;
@@ -1533,6 +1780,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         cloudError,
         cloudSavedCount: cloudSummaries.length,
         loadingCloudDates,
+        bridgeConfig,
+        bridgeFeeds,
+        bridgeSyncing,
+        bridgeError,
+        syncBridgeFeedsNow,
+        triggerBridgeFetchNow,
+        updateBridgeSchedule,
         signInWithGoogle,
         signOutCloud,
         refreshCloudArchive,
